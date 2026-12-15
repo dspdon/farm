@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<!-- The data repository the form starts with, owner/name on GitHub or gitlab.com/<group>/<name>; the copy a web host
+     serves names the project's. -->
+<meta name="farm-data-repo" content="dspdon/farm-dashboard-data">
+<title>FarmTools</title>
+<style>
+:root { --bg: #fafaf8; --fg: #1c1c1a; --muted: #6b6b66; --line: #d6d6d0; --accent: #2f6b3a; }
+@media (prefers-color-scheme: dark) { :root { --bg: #161615; --fg: #ececE8; --muted: #9a9a94; --line: #3a3a37; --accent: #7fbf8a; } }
+body { margin: 0; padding: 48px 16px; background: var(--bg); color: var(--fg);
+       font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.box { max-width: 26rem; margin: 0 auto; }
+h1 { font-size: 1.25rem; font-weight: 600; margin: 0 0 1.5rem; }
+label { display: block; font-size: .85rem; color: var(--muted); margin: .75rem 0 .25rem; }
+input { box-sizing: border-box; width: 100%; padding: .55rem .65rem; font: inherit; color: var(--fg);
+        background: transparent; border: 1px solid var(--line); border-radius: 6px; }
+button { margin-top: 1rem; padding: .5rem 1.1rem; font: inherit; color: #fff; background: var(--accent);
+         border: 0; border-radius: 6px; cursor: pointer; }
+#msg { min-height: 1.5em; color: var(--muted); font-size: .9rem; margin-top: 1rem; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>FarmTools</h1>
+  <form id="f" autocomplete="off">
+    <label for="repo">Repository</label>
+    <input id="repo" spellcheck="false" placeholder="owner/name">
+    <label for="tok" id="tokl">GitHub token</label>
+    <input id="tok" type="password" spellcheck="false">
+    <button type="submit">Open</button>
+  </form>
+  <p id="msg" role="status"></p>
+</div>
+<script>
+(function () {
+  "use strict";
+  // The token is kept under the key the page keeps its farm host's token under (page/mail.js TOKEN_KEY and
+  // GL_TOKEN_KEY), so the page started takes it up: GitHub's under TOKEN, gitlab.com's under GL_TOKEN.
+  var TOKEN = 'farmTalk:token', GL_TOKEN = 'farmGitLab:token', REPO = 'farmWeb:repo';
+  var GH_API = 'https://api.github.com/repos/', GL_API = 'https://gitlab.com/api/v4/projects/';
+  var PAGE_REF = 'dashboard-page', DATA_REF = 'dashboard-data';
+  var DEFAULT_REPO = document.querySelector('meta[name=farm-data-repo]').getAttribute('content');
+  function kept(k, v) {
+    try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
+    catch (e) { return null; }
+    return null;
+  }
+  // The repository an address names, {host, path}: on gitlab.com for gitlab.com/<group>/<name>, a group taking any
+  // subgroups under it, else on GitHub, owner/name or github.com/owner/name; each with or without https:// and a
+  // closing .git.
+  function where(a) {
+    var s = String(a || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '').replace(/\.git$/i, '');
+    var m = /^gitlab\.com\/((?:[^\/\s]+\/)+[^\/\s]+)$/i.exec(s);
+    return m ? {host: 'GitLab', path: m[1]} : {host: 'GitHub', path: s.replace(/^github\.com\//i, '')};
+  }
+  // The address of file path on branch ref of repository r in its host's API, and the headers that read it raw with
+  // token tok: GitHub's contents with the token as Bearer, GitLab's raw file with it as PRIVATE-TOKEN.
+  function at(r, ref, path) {
+    if (r.host !== 'GitLab') return GH_API + r.path + '/contents/' + path + '?ref=' + ref;
+    var p = path;
+    try { p = decodeURIComponent(path); } catch (e) { p = path; }
+    return GL_API + encodeURIComponent(r.path) + '/repository/files/' + encodeURIComponent(p) + '/raw?ref=' + ref;
+  }
+  // The key repository r's token is kept under.
+  function tokenKey(r) {
+    return r.host === 'GitLab' ? GL_TOKEN : TOKEN;
+  }
+  function auth(r, tok) {
+    if (r.host === 'GitLab') return {'PRIVATE-TOKEN': tok};
+    return {Authorization: 'Bearer ' + tok, Accept: 'application/vnd.github.raw+json'};
+  }
+  function raw(r, ref, path, tok) {
+    return fetch(at(r, ref, path), {cache: 'no-cache', headers: auth(r, tok)}).then(function (a) {
+      if (a.status === 401) throw new Error(r.host + ' refused the token: it may have expired or been mistyped');
+      if (a.status === 403) throw new Error('the token may not read ' + r.path + ' (HTTP 403)');
+      if (a.status === 404) throw new Error('the token cannot see ' + r.path + ', or it holds no dashboard');
+      if (!a.ok) throw new Error(r.host + ' answered HTTP ' + a.status);
+      return a.text();
+    });
+  }
+  // The page's relative reads go to the repository: data/ to the data branch, anything else to the page branch.
+  function shim(r, tok) {
+    var real = window.fetch.bind(window);
+    window.fetch = function (u, init) {
+      if (typeof u !== 'string' || /^[a-z]+:/i.test(u) || u.charAt(0) === '/') return real(u, init);
+      var path = u.split('?')[0], ref = PAGE_REF;
+      if (path.indexOf('data/') === 0) { path = path.slice(5); ref = DATA_REF; }
+      var i = Object.assign({}, init || {});
+      i.headers = Object.assign({}, i.headers || {}, auth(r, tok));
+      i.cache = 'no-cache';
+      return real(at(r, ref, path), i);
+    };
+  }
+  // The page's own script files: the src of each script tag in its body that names a file beside index.html, in order.
+  function own(doc) {
+    return Array.prototype.map.call(doc.body.querySelectorAll('script[src]'), function (s) { return s.getAttribute('src'); })
+      .filter(function (p) { return !/^[a-z]+:/i.test(p) && p.charAt(0) !== '/'; });
+  }
+  function start(r, tok, doc, style, code) {
+    document.title = doc.title || 'FarmTools';
+    Array.prototype.forEach.call(document.head.querySelectorAll('style'), function (s) { s.remove(); });
+    var css = document.createElement('style');
+    css.textContent = style;
+    document.head.appendChild(css);
+    var scripts = Array.prototype.slice.call(doc.body.querySelectorAll('script'));
+    scripts.forEach(function (s) { s.remove(); });
+    Array.prototype.forEach.call(doc.head.querySelectorAll('link[rel=stylesheet]'), function (l) { l.remove(); });
+    document.body.innerHTML = doc.head.innerHTML.replace(/<title>[\s\S]*?<\/title>/i, '') + doc.body.innerHTML;
+    shim(r, tok);
+    scripts.forEach(function (s) {
+      var e = document.createElement('script');
+      e.textContent = s.hasAttribute('src') ? code[s.getAttribute('src')] || '' : s.textContent;
+      document.body.appendChild(e);
+    });
+  }
+  function open(r, tok) {
+    var msg = document.getElementById('msg');
+    msg.textContent = 'Opening...';
+    return Promise.all(['index.html', 'app.css'].map(function (p) { return raw(r, PAGE_REF, p, tok); }))
+      .then(function (files) {
+        var doc = new DOMParser().parseFromString(files[0], 'text/html'), names = own(doc);
+        return Promise.all(names.map(function (p) { return raw(r, PAGE_REF, p, tok); })).then(function (code) {
+          var by = {};
+          names.forEach(function (p, i) { by[p] = code[i]; });
+          start(r, tok, doc, files[1], by);
+        });
+      })
+      .catch(function (e) {
+        msg.textContent = 'Not opened: ' + (e instanceof TypeError ? r.host + ' cannot be reached from this network'
+          : e.message) + '.';
+      });
+  }
+  // The token's label names the host of the repository the box names (where).
+  function label() {
+    document.getElementById('tokl').textContent = where(document.getElementById('repo').value).host + ' token';
+  }
+  var repo = kept(REPO), tok = repo ? kept(tokenKey(where(repo))) : null;
+  document.getElementById('repo').value = repo || DEFAULT_REPO;
+  label();
+  document.getElementById('repo').addEventListener('input', label);
+  document.getElementById('f').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var r = document.getElementById('repo').value.trim(), k = tokenKey(where(r));
+    var t = document.getElementById('tok').value.trim() || kept(k);
+    if (!r || !t) return;
+    kept(REPO, r); kept(k, t);
+    open(where(r), t);
+  });
+  if (repo && tok) open(where(repo), tok);
+})();
+</script>
+</body>
+</html>
