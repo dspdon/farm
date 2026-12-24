@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<!-- The data repository the form starts with, owner/name on GitHub or gitlab.com/<group>/<name>; the copy a web host
-     serves names the project's. -->
+<!-- The data repository the form starts with, owner/name on GitHub, gitlab.com/<group>/<name>, or
+     <host>/<group>/<name> on a GitLab server of the farm's own; the copy a web host serves names the project's. -->
 <meta name="farm-data-repo" content="dspdon/farm-dashboard-data">
-<title>FarmTools</title>
+<title>SINAPS Deliver</title>
 <style>
 :root { --bg: #fafaf8; --fg: #1c1c1a; --muted: #6b6b66; --line: #d6d6d0; --accent: #2f6b3a; }
 @media (prefers-color-scheme: dark) { :root { --bg: #161615; --fg: #ececE8; --muted: #9a9a94; --line: #3a3a37; --accent: #7fbf8a; } }
@@ -25,7 +25,7 @@ button { margin-top: 1rem; padding: .5rem 1.1rem; font: inherit; color: #fff; ba
 </head>
 <body>
 <div class="box">
-  <h1>FarmTools</h1>
+  <h1>SINAPS Deliver</h1>
   <form id="f" autocomplete="off">
     <label for="repo">Repository</label>
     <input id="repo" spellcheck="false" placeholder="owner/name">
@@ -38,34 +38,44 @@ button { margin-top: 1rem; padding: .5rem 1.1rem; font: inherit; color: #fff; ba
 <script>
 (function () {
   "use strict";
-  // The token is kept under the key the page keeps its farm host's token under (page/mail.js TOKEN_KEY and
-  // GL_TOKEN_KEY), so the page started takes it up: GitHub's under TOKEN, gitlab.com's under GL_TOKEN.
+  // The token is kept under the key the page keeps its farm host's token under (page/mail.js TOKEN_KEY, GL_TOKEN_KEY
+  // and talkKey), so the page started takes it up: GitHub's under TOKEN, gitlab.com's under GL_TOKEN, and a GitLab
+  // server's of the farm's own under GL_TOKEN, ":" and its host.
   var TOKEN = 'farmTalk:token', GL_TOKEN = 'farmGitLab:token', REPO = 'farmWeb:repo', PAGE_REF = 'dashboard-page';
+  // The host of a GitLab server of the farm's own: page/app.js SERVER_HOST's labels of letters, digits and "-", "-"
+  // never at either end, but two labels or more, so an address whose first part holds no "." reads as GitHub's.
+  var SERVER_HOST = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
   var DEFAULT_REPO = document.querySelector('meta[name=farm-data-repo]').getAttribute('content');
   function kept(k, v) {
     try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
     catch (e) { return null; }
     return null;
   }
-  // The repository an address names, {host, path}: on gitlab.com for gitlab.com/<group>/<name>, a group taking any
-  // subgroups under it, else on GitHub, owner/name or github.com/owner/name; each with or without https:// and a
-  // closing .git.
+  // The repository an address names, {host, path, server}: on gitlab.com for gitlab.com/<group>/<name>, a group
+  // taking any subgroups under it; on GitHub for owner/name or github.com/owner/name; else, for <host>/<group>/<name>
+  // with a host name of two labels or more, on that GitLab server of the farm's own, which server names and host
+  // names as typed, in lower case; each with or without https:// and a closing .git.
   function where(a) {
     var s = String(a || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '').replace(/\.git$/i, '');
     var m = /^gitlab\.com\/((?:[^\/\s]+\/)+[^\/\s]+)$/i.exec(s);
-    return m ? {host: 'GitLab', path: m[1]} : {host: 'GitHub', path: s.replace(/^github\.com\//i, '')};
+    if (m) return {host: 'GitLab', path: m[1]};
+    var own = /^([^\/\s]+)\/((?:[^\/\s]+\/)+[^\/\s]+)$/.exec(s), h = own && own[1].toLowerCase();
+    if (h && SERVER_HOST.test(h) && h !== 'github.com') return {host: h, path: own[2], server: h};
+    return {host: 'GitHub', path: s.replace(/^github\.com\//i, '')};
   }
   // The key repository r's token is kept under.
   function tokenKey(r) {
-    return r.host === 'GitLab' ? GL_TOKEN : TOKEN;
+    return r.server ? GL_TOKEN + ':' + r.server : r.host === 'GitLab' ? GL_TOKEN : TOKEN;
   }
   // Reads boot.js from the page branch of repository r through its host's API with token tok - GitHub's contents with
-  // the token as Bearer, GitLab's raw file with it as PRIVATE-TOKEN - and runs it, which starts the page; the reason
-  // either did not, the read refused or boot.js's promise rejected, goes on the form.
+  // the token as Bearer, GitLab's raw file with it as PRIVATE-TOKEN, at https://<server>/api/v4/ for a GitLab server
+  // of the farm's own - and runs it, which starts the page; the reason either did not, the read refused or boot.js's
+  // promise rejected, goes on the form, naming the host as where does.
   function open(r, tok) {
-    var msg = document.getElementById('msg'), gl = r.host === 'GitLab';
+    var msg = document.getElementById('msg'), gl = r.host === 'GitLab' || !!r.server;
     msg.textContent = 'Opening...';
-    var at = gl ? 'https://gitlab.com/api/v4/projects/' + encodeURIComponent(r.path) + '/repository/files/boot.js/raw'
+    var at = gl ? 'https://' + (r.server || 'gitlab.com') + '/api/v4/projects/' + encodeURIComponent(r.path)
+      + '/repository/files/boot.js/raw'
       : 'https://api.github.com/repos/' + r.path + '/contents/boot.js';
     return fetch(at + '?ref=' + PAGE_REF, {cache: 'no-cache', headers: gl ? {'PRIVATE-TOKEN': tok}
       : {Authorization: 'Bearer ' + tok, Accept: 'application/vnd.github.raw+json'}})
